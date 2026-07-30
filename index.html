@@ -140,6 +140,49 @@
     return div;
   }
   </script>
+  <script>
+    // Image fallback loader for GitHub Pages: if an image fails to load, try raw.githubusercontent.com
+    (function(){
+      const imgs = Array.from(document.querySelectorAll('img'));
+      const user = 'subho7434111';
+      const repo = 'birthday';
+      const branches = ['main','master','gh-pages'];
+
+      function candidateRawPaths(path){
+        const p = path.replace(/^\.\/?/, '');
+        return branches.map(b => `https://raw.githubusercontent.com/${user}/${repo}/${b}/${p}`);
+      }
+
+      imgs.forEach(img => {
+        // only process local-ish paths
+        const src = img.getAttribute('src') || '';
+        if (!src || src.startsWith('http') || src.startsWith('data:')) return;
+        img.addEventListener('error', async function onerr(){
+          img.removeEventListener('error', onerr);
+          // try raw paths
+          const candidates = candidateRawPaths(src);
+          for (const c of candidates){
+            try {
+              const r = await fetch(c, {method:'HEAD'}).catch(()=>null);
+              if (r && r.ok){ img.src = c; return; }
+            } catch(e){}
+          }
+        });
+        // also pre-check: if HEAD returns 404 try raw immediately
+        (async function(){
+          try {
+            const r = await fetch(new URL(src, window.location.href).href, {method:'HEAD'}).catch(()=>null);
+            if (!r || !r.ok){
+              for (const c of candidateRawPaths(src)){
+                const h = await fetch(c, {method:'HEAD'}).catch(()=>null);
+                if (h && h.ok){ img.src = c; return; }
+              }
+            }
+          } catch(e){}
+        })();
+      });
+    })();
+  </script>
 </head>
 
 <body>
