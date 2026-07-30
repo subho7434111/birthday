@@ -283,8 +283,8 @@
 
   
   <!-- Background music: audio element + play/pause button -->
-  <audio id="bg-music" preload="auto" loop>
-    <source src="./.audiomy-song.mp3.mp3" type="audio/mpeg">
+  <audio id="bg-music" preload="auto" loop muted playsinline>
+    <source src="./audio/my-song.mp3" type="audio/mpeg">
     Your browser does not support the audio element. Please place your MP3 at ./audio/my-song.mp3
   </audio>
   <button id="music-toggle" aria-label="Play music" title="Play/Pause" style="position:fixed;right:16px;bottom:16px;z-index:2000;padding:10px 14px;border-radius:50%;background:#ff3366;color:#fff;border:none;box-shadow:0 4px 12px rgba(0,0,0,.2);cursor:pointer;">
@@ -299,9 +299,88 @@
     </div>
   </div>
 
+  <!-- Debug/status UI for audio -->
+  <div id="music-status" style="position:fixed;left:12px;bottom:12px;z-index:3000;background:rgba(0,0,0,0.6);color:#fff;padding:8px 10px;border-radius:8px;font-size:13px;max-width:220px;">
+    <div id="music-status-text">audio: idle</div>
+    <button id="music-force" style="margin-top:6px;background:#fff;color:#000;border:0;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:12px;">Force play</button>
+  </div>
+
   <script>
     (function(){
       const audio = document.getElementById('bg-music');
+      // Robust audio loading: try fetching the MP3 as a blob from several candidate URLs
+      try {
+        const candidates = [
+          './audio/my-song.mp3',
+          './.audiomy-song.mp3.mp3',
+          './my-song.mp3'
+        ];
+        const explicitUser = 'subho7434111';
+        const explicitRepo = 'birthday';
+        const branches = ['main','master','gh-pages'];
+
+        function blobUrlFromArrayBuffer(buf, type){
+          try { return URL.createObjectURL(new Blob([buf], {type})); } catch(e){ return null; }
+        }
+
+        async function tryFetchAsBlob(url){
+          try {
+            const res = await fetch(url);
+            if (!res.ok) throw new Error('bad status '+res.status);
+            const ab = await res.arrayBuffer();
+            const blobUrl = blobUrlFromArrayBuffer(ab, res.headers.get('content-type') || 'audio/mpeg');
+            if (blobUrl){
+              audio.src = blobUrl;
+              try { audio.load(); } catch(e){}
+              return true;
+            }
+          } catch(err){
+            console.log('audio fetch failed for', url, err);
+            return false;
+          }
+          return false;
+        }
+
+        async function tryCandidates(){
+          // try local candidates first
+          for (const c of candidates){
+            const u = new URL(c, window.location.href).href;
+            const ok = await tryFetchAsBlob(u);
+            if (ok) return true;
+          }
+          // try explicit raw.githubusercontent for known repo
+          for (const c of candidates){
+            const p = c.replace(/^\.\//,'');
+            for (const b of branches){
+              const raw = `https://raw.githubusercontent.com/${explicitUser}/${explicitRepo}/${b}/${p}`;
+              const ok = await tryFetchAsBlob(raw);
+              if (ok) return true;
+            }
+          }
+          // derive username/repo from current hostname if on github.io
+          if (window.location.hostname.endsWith('github.io')){
+            try {
+              const username = window.location.hostname.split('.')[0];
+              const pathParts = window.location.pathname.split('/').filter(Boolean);
+              if (pathParts.length > 0){
+                const repo = pathParts[0];
+                for (const c of candidates){
+                  const p = c.replace(/^\.\//,'');
+                  for (const b of branches){
+                    const raw = `https://raw.githubusercontent.com/${username}/${repo}/${b}/${p}`;
+                    const ok = await tryFetchAsBlob(raw);
+                    if (ok) return true;
+                  }
+                }
+              }
+            } catch(e){}
+          }
+          return false;
+        }
+
+        // Start trying; if any fetch works it will set audio.src to a blob URL
+        setTimeout(()=>{ tryCandidates().then(ok => { if(!ok) console.log('audio: no candidate succeeded'); }); }, 100);
+      } catch(e){ console.log('audio loader error', e); }
       const btn = document.getElementById('music-toggle');
       const icon = document.getElementById('music-icon');
       const overlay = document.getElementById('music-overlay');
@@ -309,6 +388,18 @@
         icon.className = playing ? 'fa-solid fa-pause' : 'fa-solid fa-play';
       }
       try { audio.volume = 0.6; } catch(e){}
+      // Start muted autoplay (many mobile browsers allow muted autoplay)
+      try { audio.muted = true; } catch(e){}
+
+      // Attempt to create a WebAudio path so we can resume the AudioContext on user gesture (helps on mobile)
+      let audioCtx = null;
+      try {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (AudioContext) {
+          audioCtx = new AudioContext();
+          try { audioCtx.createMediaElementSource(audio).connect(audioCtx.destination); } catch(e) { /* fallback */ }
+        }
+      } catch(e) { audioCtx = null; }
 
       // Attempt autoplay on load. If blocked, show overlay and await first interaction.
       function tryPlay(){
@@ -356,17 +447,80 @@
           overlay.style.display = 'none';
         }).catch(()=>{});
       });
-      // Also start playback on any click anywhere on the page (first user interaction)
-      function onAnyClickToPlay(){
+      // Start playback on any click anywhere on the page (ignores form controls and the music button).
+      // Once started, subsequent clicks won't stop the music — the round button still toggles pause/play.
+      function onAnyClickStartOnly(e){
+        try {
+          const target = e.target;
+          const tag = (target && target.tagName) ? target.tagName.toLowerCase() : '';
+          if (tag === 'button' || tag === 'a' || tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'label') return;
+          if (target.closest && target.closest('#music-toggle')) return;
+        } catch(err){}
         if (audio.paused) {
+          // ensure unmuted on first real interaction
+          try { audio.muted = false; audio.volume = 0.6; } catch(e){}
           audio.play().then(()=>{
             updateIcon(true);
             overlay.style.display = 'none';
           }).catch(()=>{});
         }
-        window.removeEventListener('click', onAnyClickToPlay);
       }
-      window.addEventListener('click', onAnyClickToPlay);
+      window.addEventListener('click', onAnyClickStartOnly);
+
+      // Extra: listen for pointer/touch and try play on first interaction (some browsers need this)
+      function safeTryPlay(){
+        // Resume AudioContext first if present
+        if (audioCtx && audioCtx.state !== 'running') {
+          audioCtx.resume().catch(()=>{}).then(()=>{});
+        }
+        tryPlay().then(()=>{}).catch(()=>{});
+      }
+      window.addEventListener('pointerdown', safeTryPlay, {once:true});
+      window.addEventListener('touchstart', safeTryPlay, {once:true});
+
+      // On first real interaction, unmute and resume AudioContext so sound becomes audible on mobile
+      function unmuteOnFirstInteraction(){
+        if (audioCtx && audioCtx.state !== 'running') {
+          audioCtx.resume().then(()=>{
+            try { audio.muted = false; audio.volume = 0.6; showStatus('unmuted and resumed audioCtx'); } catch(e){}
+            try { audio.play().catch(()=>{}); } catch(e){}
+          }).catch(()=>{ try { audio.muted = false; } catch(e){} });
+        } else {
+          try { audio.muted = false; audio.volume = 0.6; showStatus('unmuted'); audio.play().catch(()=>{}); } catch(e){}
+        }
+        window.removeEventListener('pointerdown', unmuteOnFirstInteraction);
+        window.removeEventListener('touchstart', unmuteOnFirstInteraction);
+      }
+      window.addEventListener('pointerdown', unmuteOnFirstInteraction, {once:true});
+      window.addEventListener('touchstart', unmuteOnFirstInteraction, {once:true});
+
+      // Audio diagnostic/status reporting
+      const statusText = document.getElementById('music-status-text');
+      const forceBtn = document.getElementById('music-force');
+      function showStatus(msg){
+        try{ statusText.textContent = 'audio: ' + msg; }catch(e){}
+        console.log('AUDIO:', msg);
+      }
+      ['error','canplay','play','playing','pause','waiting','stalled','loadeddata'].forEach(evt => {
+        audio.addEventListener(evt, ()=> showStatus(evt));
+      });
+      audio.addEventListener('error', ()=>{
+        const err = audio.error; showStatus('error code=' + (err && err.code ? err.code : 'unknown'));
+      });
+      forceBtn.addEventListener('click', function(e){
+        e.stopPropagation();
+        if (audioCtx && audioCtx.state !== 'running') {
+          audioCtx.resume().then(()=>{
+            audio.muted = false;
+            audio.play().then(()=> showStatus('force-play OK (ctx resumed)')).catch(()=> showStatus('force-play failed'));
+          }).catch(()=>{
+            audio.play().then(()=> showStatus('force-play OK')).catch(()=> showStatus('force-play failed'));
+          });
+        } else {
+          audio.muted = false;
+          audio.play().then(()=> showStatus('force-play OK')).catch(()=> showStatus('force-play failed'));
+        }
+      });
     })();
   </script>
 
